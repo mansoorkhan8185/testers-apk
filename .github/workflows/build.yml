@@ -1,0 +1,59 @@
+name: Merge XAPK to APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download APKEditor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo REAndroid/APKEditor --pattern 'APKEditor-*.jar' --output APKEditor.jar
+
+      - name: Unpack XAPK
+        run: |
+          python3 - << 'PY'
+          import zipfile, os
+          os.makedirs("splits", exist_ok=True)
+          with zipfile.ZipFile("app.xapk") as z:
+              for i in z.infolist():
+                  name = i.filename.split("\n")[0].strip()
+                  if name.endswith(".apk"):
+                      with open(os.path.join("splits", os.path.basename(name)), "wb") as f:
+                          f.write(z.read(i))
+          print(os.listdir("splits"))
+          PY
+
+      - name: Merge splits
+        run: java -jar APKEditor.jar m -i splits -o merged.apk
+
+      - name: Align and sign
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore ks.jks -storepass android -keypass android \
+            -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android"
+          $BT/zipalign -f -p 4 merged.apk aligned.apk
+          $BT/apksigner sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
+            --out Testers-merged.apk aligned.apk
+          $BT/apksigner verify Testers-merged.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Testers-APK
+          path: Testers-merged.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create v${{ github.run_number }} Testers-merged.apk --title "Testers APK v${{ github.run_number }}" --notes "Merged from XAPK"
